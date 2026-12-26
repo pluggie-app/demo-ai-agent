@@ -1,6 +1,6 @@
 import type { Config } from "./env.js";
 import { buildRequest, type ApiRequest } from "./http.js";
-import type { Services, Spec } from "./spec.js";
+import type { Services } from "./spec.js";
 
 export interface Step {
   name: string;
