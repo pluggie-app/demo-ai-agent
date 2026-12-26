@@ -1,6 +1,6 @@
 # Gaps found while building Beacon Support
 
-What Pluggie could not do, and how the demo works around it. Each row is also in `.docs/BACKLOG.md`.
+What Pluggie could not do, and how the demo works around it.
 
 | # | Gap | Workaround here |
 |---|---|---|
@@ -12,7 +12,7 @@ What Pluggie could not do, and how the demo works around it. Each row is also in
 | G6 | An `mcp`-scoped environment token is refused by the delivery content API (`E_SCOPE`) | The agent reads and writes collections through the content MCP tools |
 | G7 | Jobs' `operation` action runs `notify.send` only | The nightly re-index is a `webhook` job; the hook is idempotent and open |
 | G8 | Analytics is "coming soon" (409) | The dashboard aggregates its own `conversations` and `messages` collections with `aggregate_entries` |
-| G9 | Search over a content source: freshness is unproven (EXT-3) | A `custom` index, re-filled by the re-index job |
+| G9 | Search over a content source: freshness is unproven | A `custom` index, re-filled by the re-index job |
 | G10 | Media: presigned uploads answer 403 and nothing extracts text from an upload | The KB takes Markdown text; the admin adds articles as text |
 | G11 | `query_entries` returns no `createdAt` | Collections carry their own `at` field |
 | G12 | A custom Search index cannot drop one document, and keyword mode needs every word with no stemming | Re-indexing rebuilds from the collection; the index is dropped and refilled when an article is deleted; the agent asks with content words and drops the last one until something matches |

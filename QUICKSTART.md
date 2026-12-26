@@ -3,7 +3,7 @@
 You need Node 22+, Python 3.10+, the [`pluggie` CLI](https://pluggi.cipherox.com/docs) on your PATH (or `PLUGGIE_CLI` set to how you run it), a Pluggie project (app + `dev` environment) and a personal management token.
 
 ```bash
-cd demos/ai-agent
+git clone https://github.com/pluggie-app/demo-ai-agent && cd demo-ai-agent
 cp .env.example .env     # set PLUGGIE_URL, PLUGGIE_TOKEN, PLUGGIE_APP_ID, AGENT_URL
 npm ci
 npm run apply            # the pluggie CLI turns on the features and applies pluggie.yaml; services.yaml goes in per resource

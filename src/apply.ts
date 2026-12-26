@@ -16,7 +16,7 @@ const out = (line: string): void => void process.stdout.write(`${line}\n`);
 /** Runs one `pluggie` command and returns what it printed. */
 export type Cli = (args: readonly string[]) => Promise<string>;
 
-/** `PLUGGIE_CLI` is the command, e.g. `pluggie` or `npx tsx apps/cli/src/main.ts`; the token travels in the environment. */
+/** `PLUGGIE_CLI` is the command, `pluggie` by default; the token travels in the environment. */
 export function spawnCli(cfg: Config, command = "pluggie"): Cli {
   const [bin = "pluggie", ...lead] = command.split(/\s+/).filter(Boolean);
   const env = { ...process.env, PLUGGIE_API_URL: cfg.baseUrl, PLUGGIE_TOKEN: cfg.token };
