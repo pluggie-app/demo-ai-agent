@@ -99,7 +99,7 @@ async function load() {
       }),
     );
     const fresh = [orders, chats, tickets, bookings].every((list) => list.length === 0);
-    root.replaceChildren(
+    const parts = [
       el(
         "div",
         { class: "account-head" },
@@ -143,7 +143,8 @@ async function load() {
             : "Changing your password is not available yet. Choose one you do not use anywhere else.",
         ),
       ),
-    );
+    ];
+    root.replaceChildren(...parts.filter(Boolean));
   } catch (err) {
     if (err.status === 401) location.replace("/sign-in?next=/account");
     else root.replaceChildren(el("h1", {}, "My account"), problem(err, load));
