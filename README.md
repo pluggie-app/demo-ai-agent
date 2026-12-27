@@ -1,9 +1,17 @@
 # Beacon Support: an AI customer-support agent on Pluggie
 
-A chat widget that answers from a knowledge base and can act: look up an order, book a callback, open a ticket, hand the conversation to a person. A dashboard shows analytics, conversations, tickets and the agents' inbox. Everything it stores lives in one Pluggie project.
+Beacon is a complete support product for an online shop, with everything it stores in one Pluggie project:
+
+- **Public site:** landing, features, example pricing, a searchable help centre, contact and legal pages.
+- **Chat:** a page and a widget. It answers from the help articles with its sources, looks up an order, opens a ticket, books a call and fetches a person.
+- **Customer accounts:** sign-up and sign-in, with the customer's own orders, tickets, calls and chats. Another customer's order is never shown.
+- **Staff workspace** (`/admin`): overview, inbox with live replies, tickets, booked calls, articles and team.
+
+![The staff workspace](public/img/staff.webp)
 
 | Pluggie service | What Beacon uses it for |
 |---|---|
+| Auth | the customers' accounts, and a separate staff pool that people join by invitation |
 | Content | `articles`, `orders`, `conversations`, `messages`, `tickets` |
 | Search | the `kb` index; every question is a keyword query |
 | AI | the `support-answer` prompt that phrases the answer |
@@ -31,16 +39,24 @@ More in [QUICKSTART.md](QUICKSTART.md). What Pluggie could not do yet, and the w
 
 The backend is two files. `pluggie.yaml` goes through `pluggie config apply`, and the CLI also turns on the features. `services.yaml` holds the service resources, applied one operation each because config apply does not know them yet (G1). The seed is Python (`seed/`); only `seed/pluggie_client.py` talks HTTP, so a Python SDK replaces one module.
 
+## Who may see what
+
+- A session lives in `HttpOnly` cookies. The browser never receives a Pluggie token.
+- The server takes the customer from the session, never from the request. Someone else's chat answers 404, as if it did not exist.
+- Customers and staff are two separate Auth pools; a customer session opens no staff route.
+- Limits: 20 chats a day for each account, 80 messages in a chat, 20 open tickets.
+
 ## Live showcase
 
-- Chat: https://beacon-support.partners-0a6.workers.dev
-- Dashboard: https://beacon-support.partners-0a6.workers.dev/admin (the admin key stays with the demo operator)
+- Site: https://beacon.pluggie.app. "Try the demo" signs you in as the sample customer Ada.
+- Staff workspace: https://beacon.pluggie.app/admin (by invitation)
 - Backend: the "Dino Support Desk" project on pluggie.app
 
 ## Checks
 
 ```bash
-npm run typecheck && npm test
+npm run check        # lint, types and tests
+npm run dev:memory   # the whole app on http://localhost:8788 without a Pluggie project
 ```
 
 ## License

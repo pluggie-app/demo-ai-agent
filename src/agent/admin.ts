@@ -39,7 +39,7 @@ const inboxSchema = z.object({
       id: z.string(),
       title: z.string(),
       body: z.string().default(""),
-      read: z.boolean().default(false),
+      readAt: z.string().nullable(),
       createdAt: z.string().default(""),
     }),
   ),
@@ -56,7 +56,7 @@ export interface Stats {
 }
 
 export interface Notices {
-  items: Array<{ id: string; title: string; body: string; read: boolean; createdAt: string }>;
+  items: Array<{ id: string; title: string; body: string; readAt: string | null; createdAt: string }>;
   unread: number;
 }
 export interface CustomerFile {
@@ -69,7 +69,9 @@ export interface CustomerFile {
 /** What the staff workspace can do beyond the backend's own reads. */
 export interface Desk {
   stats(): Promise<Stats>;
+  /** Alerts for the team that nobody has marked as read. */
   inbox(): Promise<Notices>;
+  clearInbox(): Promise<void>;
   customer(email: string): Promise<CustomerFile>;
   setTicketStatus(id: string, status: (typeof TICKET_STATUS)[number]): Promise<void>;
   agentReply(conversationId: string, agent: string, text: string): Promise<StoredMessage | null>;
@@ -137,12 +139,23 @@ export class AdminOps implements Desk {
   }
 
   async inbox(): Promise<Notices> {
-    return this.gw.svc(
+    const all = await this.gw.svc(
       "notify.inbox",
       "GET",
       "/notify/inbox/support-agents",
       undefined,
       inboxSchema,
+    );
+    return { ...all, items: all.items.filter((i) => i.readAt === null) };
+  }
+
+  async clearInbox(): Promise<void> {
+    await this.gw.svc(
+      "notify.inbox.read",
+      "POST",
+      "/notify/inbox/support-agents/read",
+      {},
+      z.unknown(),
     );
   }
 

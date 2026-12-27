@@ -251,10 +251,13 @@ export class MemoryDesk implements Desk {
       id: String(i),
       title: n.template === "agent-handoff" ? "A customer asks for a person" : "New ticket",
       body: n.variables.subject ?? n.variables.customer ?? "",
-      read: false,
+      readAt: null,
       createdAt: this.backend.now().toISOString(),
     }));
     return { items: items.toReversed(), unread: items.length };
+  }
+  async clearInbox(): Promise<void> {
+    this.backend.notifications = [];
   }
   async customer(email: string): Promise<CustomerFile> {
     return {

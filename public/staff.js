@@ -108,6 +108,31 @@ async function show() {
 const total = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
 const waiting = (c) => c.status === "handoff" && !c.assignedTo;
 
+/** Unread alerts; clearing them shows at once and comes back when Pluggie refuses. */
+function alertList(items) {
+  const none = empty("New tickets and hand-overs show up here.");
+  if (items.length === 0) return none;
+  const list = el("div", {});
+  const clear = async () => {
+    list.replaceWith(none);
+    try {
+      await api("POST", "inbox/read");
+    } catch (err) {
+      none.replaceWith(list);
+      toast(`Not marked as read. ${err.message}`);
+    }
+  };
+  list.append(
+    el(
+      "ul",
+      { class: "rows" },
+      items.slice(0, 6).map((a) => el("li", {}, el("strong", {}, a.title), el("span", {}, a.body), el("small", {}, day(a.createdAt)))),
+    ),
+    el("button", { class: "link", onclick: clear }, "Mark all as read"),
+  );
+  return list;
+}
+
 async function overview() {
   const [stats, alerts, { items: chats }] = await Promise.all([
     api("GET", "stats"),
@@ -160,13 +185,7 @@ async function overview() {
         "section",
         {},
         el("h2", {}, "Alerts"),
-        alerts.items.length > 0
-          ? el(
-              "ul",
-              { class: "rows" },
-              alerts.items.slice(0, 6).map((a) => el("li", {}, el("strong", {}, a.title), el("span", {}, a.body), el("small", {}, day(a.createdAt)))),
-            )
-          : empty("New tickets and hand-overs show up here."),
+        alertList(alerts.items),
       ),
     ),
   ];

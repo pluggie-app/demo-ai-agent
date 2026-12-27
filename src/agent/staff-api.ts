@@ -165,6 +165,10 @@ export async function deskRoute(
       });
       return json({ ...saved, slug }, 201);
     }
+    if (area === "inbox" && id === "read") {
+      await desk.clearInbox();
+      return json({ ok: true });
+    }
     if (area === "reindex") return json(await desk.reindex());
   }
   throw new HttpError(404, "There is nothing at this address.");

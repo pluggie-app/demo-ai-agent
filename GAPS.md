@@ -22,3 +22,7 @@ What Pluggie could not do, and how the demo works around it.
 | G16 | `pluggie` commands start slowly from source and `--json` prints the plan and the apply answer back to back | `apply.ts` does not parse the apply answer |
 | G17 | The edge answers 403 (Cloudflare 1010) to the default Python `urllib` user agent, so a bare Python client is blocked | `seed/pluggie_client.py` sends its own `user-agent`; a Python SDK must do the same |
 | G18 | `POST /scheduling/resources` is not idempotent: a second apply created another `callbacks` resource instead of answering 409 | Delete the duplicate by hand; apply skips only resources that answer 409 |
+| G19 | Auth has no operation to change a password, and a forgotten one can only be reset by mail, which is off here | The account page says so; there is no password store of our own |
+| G20 | Staff members have no roles, and a member can be suspended but not deleted | Everyone invited may do everything in the workspace; the team page suspends |
+| G21 | Content compares `text` fields with `eq`, `contains` and `startsWith` only, so a time kept as text (G11) has no "since" filter | The daily chat limit counts by the UTC day with `startsWith` |
+| G22 | Notify can mark an inbox message read but not delete it | The workspace shows unread alerts only |
