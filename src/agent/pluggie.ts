@@ -361,10 +361,10 @@ export class PluggieBackend implements Backend {
     return res.entries.map(toConversation);
   }
 
-  async countConversations(customerEmail: string, since: Date): Promise<number> {
+  async countConversations(customerEmail: string, day: string): Promise<number> {
     const where = [
       { field: "customer_email", op: "eq", value: customerEmail },
-      { field: "at", op: "gte", value: since.toISOString() },
+      { field: "at", op: "startsWith", value: day },
     ];
     return (
       await this.gw.tool(

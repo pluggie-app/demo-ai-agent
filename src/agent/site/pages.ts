@@ -234,6 +234,7 @@ export const chatPage = (ctx: PageContext): string =>
     title: "Chat · Beacon",
     description: "Ask about an order, shipping or returns, book a call, or talk to a person.",
     script: "/chat-page.js",
+    modules: ["/chat.js"],
     widget: false,
     bodyClass: "chat-page",
     main: html`<h1 class="sr">Chat</h1><div class="chat-layout"><section id="chat" class="chat" aria-label="Chat with Beacon"></section><aside id="side" class="side" hidden></aside></div>`,

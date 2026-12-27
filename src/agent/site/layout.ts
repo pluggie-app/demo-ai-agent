@@ -11,6 +11,8 @@ export interface PageOptions {
   main: Html;
   /** The module that drives this page, next to the shared one. */
   script?: string;
+  /** Modules the script imports, fetched together with it. */
+  modules?: readonly string[];
   /** Pages with their own chat do not get the floating one. */
   widget?: boolean;
   bodyClass?: string;
@@ -74,7 +76,7 @@ const account = (signedIn: boolean): Html =>
 export function page(ctx: PageContext, o: PageOptions): string {
   const path = ctx.url.pathname;
   const doc = html`<!doctype html>
-<html lang="en"><head>${head(ctx, o)}<script type="module" src="/app.js"></script>${o.script && html`<script type="module" src="${o.script}"></script>`}</head>
+<html lang="en"><head>${head(ctx, o)}<script type="module" src="/app.js"></script><link rel="modulepreload" href="/ui.js" />${o.script && html`<script type="module" src="${o.script}"></script>`}${(o.modules ?? []).map((m) => html`<link rel="modulepreload" href="${m}" />`)}</head>
 <body class="${o.bodyClass}" ${ctx.signedIn && html`data-signed-in`}><a class="skip" href="#main">Skip to content</a>
 <header class="top"><a class="brand" href="/">${flag("kilo")}<span>Beacon</span></a>
 <nav class="nav" aria-label="Main">${links(NAV, path)}</nav>

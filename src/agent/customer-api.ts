@@ -152,9 +152,9 @@ export async function customerRoute(
   }
 
   if (area === "conversations" && method === "POST" && parts.length === 1) {
-    const dayAgo = new Date(now.getTime() - 86_400_000);
+    const today = now.toISOString().slice(0, 10);
     const limit = isDemo(me.email) ? LIMITS.demoChatsPerDay : LIMITS.chatsPerDay;
-    if ((await backend.countConversations(me.email, dayAgo)) >= limit)
+    if ((await backend.countConversations(me.email, today)) >= limit)
       throw new HttpError(429, "You started many chats today. Please continue in an earlier one.");
     const c = await backend.createConversation(me.email);
     return json({ id: c.id, status: c.status }, 201);

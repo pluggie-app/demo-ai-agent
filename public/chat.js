@@ -87,6 +87,7 @@ export function mountChat(root, { onChange = () => {} } = {}) {
 
   function showState({ status, assignedTo }) {
     const closed = status === "closed";
+    const changed = state.hidden !== (status === "open");
     state.hidden = status === "open";
     state.textContent = closed
       ? "This chat is closed."
@@ -96,6 +97,7 @@ export function mountChat(root, { onChange = () => {} } = {}) {
     form.hidden = closed;
     asks.hidden = closed;
     if (closed) state.append(" ", again);
+    if (changed) toEnd();
   }
 
   async function poll() {

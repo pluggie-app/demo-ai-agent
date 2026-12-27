@@ -147,8 +147,9 @@ export class MemoryBackend implements Backend {
       .filter((c) => !customerEmail || c.customerEmail === customerEmail)
       .toReversed();
   }
-  async countConversations(customerEmail: string): Promise<number> {
-    return (await this.listConversations(customerEmail)).length;
+  async countConversations(customerEmail: string, day: string): Promise<number> {
+    return (await this.listConversations(customerEmail)).filter((c) => c.at.startsWith(day))
+      .length;
   }
   async countMessages(id: string): Promise<number> {
     return (await this.listMessages(id)).length;

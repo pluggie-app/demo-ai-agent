@@ -106,7 +106,7 @@ export interface Backend {
   getConversation(id: string): Promise<Conversation | null>;
   /** Newest first. */
   listConversations(customerEmail?: string): Promise<Conversation[]>;
-  countConversations(customerEmail: string, since: Date): Promise<number>;
+  countConversations(customerEmail: string, day: string): Promise<number>;
   countMessages(conversationId: string): Promise<number>;
   updateConversation(
     id: string,
