@@ -1,4 +1,4 @@
-# Beacon Support: the platform config, spec 62. `pluggie config apply -f pluggie.yaml` takes it as it is.
+# Beacon Support: the platform config. `pluggie config apply -f pluggie.yaml` takes it as it is.
 # Service resources (search, AI, notify, scheduling, jobs) are in services.yaml: config apply does not know them yet (GAPS.md, G1).
 version: 1
 content:

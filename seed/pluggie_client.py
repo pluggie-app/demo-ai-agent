@@ -1,6 +1,6 @@
 """The only module that talks to Pluggie over HTTP.
 
-There is no Python SDK yet (BACKLOG SDK-PY). When one exists, replace the body of
+There is no Python SDK yet. When one exists, replace the body of
 `PluggieClient` with it and keep the method names; `seed.py` does not change.
 """
 

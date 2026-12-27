@@ -1,7 +1,10 @@
 import { z } from "zod";
 import { terms, type Passage } from "./answer.js";
+import { CallbackUnavailable } from "./backend.js";
 import type {
+  Article,
   Backend,
+  Callback,
   Completion,
   Conversation,
   ConversationStatus,
@@ -10,7 +13,7 @@ import type {
   StoredMessage,
   Ticket,
 } from "./backend.js";
-import type { Gateway } from "./gateway.js";
+import { GatewayError, type Gateway } from "./gateway.js";
 
 const entry = <T extends z.ZodType>(data: T) => z.object({ id: z.string(), data });
 const page = <T extends z.ZodType>(data: T) => z.object({ entries: z.array(entry(data)) });
@@ -71,7 +74,37 @@ const hitsSchema = z.object({
 });
 const completeSchema = z.object({ text: z.string(), provider: z.string().default("unknown") });
 const bookingSchema = z.object({ booking: z.object({ id: z.string(), start: z.string() }) });
+const bookingsSchema = z.object({
+  items: z.array(
+    z.object({
+      id: z.string(),
+      start: z.string(),
+      status: z.string(),
+      contact: z.object({ email: z.string().default("") }),
+    }),
+  ),
+});
+const articleData = z.object({
+  slug: z.string(),
+  title: z.string(),
+  body: z.string(),
+  category: z
+    .string()
+    .nullish()
+    .transform((v) => v ?? ""),
+});
+const countSchema = z.object({ count: z.number() });
 const anySchema = z.unknown();
+
+const callbackSubject = (email: string): string => `Callback for ${email}`;
+const toOrder = (row: z.infer<typeof orderData>): Order => ({
+  orderNo: row.order_no,
+  customerEmail: row.customer_email,
+  status: row.status,
+  items: row.items,
+  total: row.total,
+  eta: row.eta,
+});
 
 const toConversation = (e: {
   id: string;
@@ -82,6 +115,7 @@ const toConversation = (e: {
   status: e.data.status,
   assignedTo: e.data.assigned_to,
   lastMessage: e.data.last_message,
+  at: e.data.at,
 });
 const toMessage = (e: { id: string; data: z.infer<typeof messageData> }): StoredMessage => ({
   id: e.id,
@@ -92,14 +126,18 @@ const toMessage = (e: { id: string; data: z.infer<typeof messageData> }): Stored
   tool: e.data.tool,
   createdAt: e.data.at,
 });
-export const toTicket = (e: { id: string; data: z.infer<typeof ticketData> }): Ticket => ({
+const toTicket = (e: { id: string; data: z.infer<typeof ticketData> }): Ticket => ({
   id: e.id,
   subject: e.data.subject,
+  body: e.data.body,
   customerEmail: e.data.customer_email,
   priority: e.data.priority,
   status: e.data.status,
   conversationId: e.data.conversation_id,
+  at: e.data.at,
 });
+
+const ARTICLES_TTL_MS = 30_000;
 
 export class PluggieBackend implements Backend {
   constructor(
@@ -148,15 +186,22 @@ export class PluggieBackend implements Backend {
       page(orderData),
     );
     const row = res.entries[0]?.data;
-    if (!row) return null;
-    return {
-      orderNo: row.order_no,
-      customerEmail: row.customer_email,
-      status: row.status,
-      items: row.items,
-      total: row.total,
-      eta: row.eta,
-    };
+    return row ? toOrder(row) : null;
+  }
+
+  async listOrders(customerEmail: string): Promise<Order[]> {
+    const res = await this.gw.tool(
+      "orders.list",
+      "query_entries",
+      {
+        collection: "orders",
+        limit: 50,
+        where: [{ field: "customer_email", op: "eq", value: customerEmail }],
+        orderBy: { field: "order_no", dir: "asc" },
+      },
+      page(orderData),
+    );
+    return res.entries.map((e) => toOrder(e.data));
   }
 
   async bookCallback(input: {
@@ -166,21 +211,70 @@ export class PluggieBackend implements Backend {
     key: string;
   }): Promise<{ id: string; start: string }> {
     const end = new Date(input.start.getTime() + 30 * 60_000);
+    const booking = {
+      resource: "callbacks",
+      start: input.start.toISOString(),
+      end: end.toISOString(),
+      subject: input.subject,
+      contact: { email: input.email },
+      idempotencyKey: input.key,
+    };
+    try {
+      const res = await this.gw.svc(
+        "scheduling.book",
+        "POST",
+        "/scheduling/bookings",
+        booking,
+        bookingSchema,
+      );
+      return res.booking;
+    } catch (err) {
+      if (err instanceof GatewayError && err.status === 409) throw new CallbackUnavailable("taken");
+      if (err instanceof GatewayError && err.status === 400)
+        throw new CallbackUnavailable("closed");
+      throw err;
+    }
+  }
+
+  async listCallbacks(customerEmail?: string): Promise<Callback[]> {
+    const query = new URLSearchParams({
+      resource: "callbacks",
+      limit: "100",
+      from: this.clock().toISOString(),
+      to: new Date(this.clock().getTime() + 90 * 86_400_000).toISOString(),
+      ...(customerEmail ? { subject: callbackSubject(customerEmail) } : {}),
+    });
     const res = await this.gw.svc(
-      "scheduling.book",
-      "POST",
-      "/scheduling/bookings",
-      {
-        resource: "callbacks",
-        start: input.start.toISOString(),
-        end: end.toISOString(),
-        subject: input.subject,
-        contact: { email: input.email },
-        idempotencyKey: input.key,
-      },
-      bookingSchema,
+      "scheduling.list",
+      "GET",
+      `/scheduling/bookings?${query}`,
+      undefined,
+      bookingsSchema,
     );
-    return res.booking;
+    return res.items
+      .filter((b) => b.status !== "cancelled" && (!customerEmail || b.contact.email === customerEmail))
+      .map((b) => ({ id: b.id, start: b.start, status: b.status, customerEmail: b.contact.email }))
+      .sort((a, b) => a.start.localeCompare(b.start));
+  }
+
+  async cancelCallback(id: string): Promise<void> {
+    await this.gw.svc(
+      "scheduling.cancel",
+      "POST",
+      `/scheduling/bookings/${encodeURIComponent(id)}/cancel`,
+      { reason: "Cancelled in Beacon" },
+      anySchema,
+    );
+  }
+
+  async listTickets(customerEmail?: string): Promise<Ticket[]> {
+    const res = await this.gw.tool(
+      "tickets.list",
+      "query_entries",
+      { collection: "tickets", ...newestOf(customerEmail) },
+      page(ticketData),
+    );
+    return res.entries.map(toTicket);
   }
 
   async createTicket(input: {
@@ -257,6 +351,43 @@ export class PluggieBackend implements Backend {
     }
   }
 
+  async listConversations(customerEmail?: string): Promise<Conversation[]> {
+    const res = await this.gw.tool(
+      "conversations.list",
+      "query_entries",
+      { collection: "conversations", ...newestOf(customerEmail) },
+      page(conversationData),
+    );
+    return res.entries.map(toConversation);
+  }
+
+  async countConversations(customerEmail: string, day: string): Promise<number> {
+    const where = [
+      { field: "customer_email", op: "eq", value: customerEmail },
+      { field: "at", op: "startsWith", value: day },
+    ];
+    return (
+      await this.gw.tool(
+        "conversations.count",
+        "count_entries",
+        { collection: "conversations", where },
+        countSchema,
+      )
+    ).count;
+  }
+
+  async countMessages(conversationId: string): Promise<number> {
+    const where = [{ field: "conversation_id", op: "eq", value: conversationId }];
+    return (
+      await this.gw.tool(
+        "messages.count",
+        "count_entries",
+        { collection: "messages", where },
+        countSchema,
+      )
+    ).count;
+  }
+
   async updateConversation(
     id: string,
     patch: Partial<Pick<Conversation, "status" | "assignedTo" | "lastMessage">>,
@@ -309,4 +440,29 @@ export class PluggieBackend implements Backend {
     );
     return res.entries.map(toMessage);
   }
+
+  private articles: { at: number; items: Article[] } | null = null;
+
+  /** Kept for half a minute, so public pages do not read the collection on every view. */
+  async listArticles(options = { fresh: false }): Promise<Article[]> {
+    const now = this.clock().getTime();
+    if (!options.fresh && this.articles && now - this.articles.at < ARTICLES_TTL_MS) return this.articles.items;
+    const res = await this.gw.tool(
+      "articles.published",
+      "query_entries",
+      { collection: "articles", limit: 200, orderBy: { field: "title", dir: "asc" } },
+      page(articleData),
+    );
+    const items = res.entries.map((e) => e.data);
+    this.articles = { at: now, items };
+    return items;
+  }
 }
+
+const newestOf = (customerEmail?: string) => ({
+  limit: 100,
+  orderBy: { field: "at", dir: "desc" },
+  ...(customerEmail
+    ? { where: [{ field: "customer_email", op: "eq", value: customerEmail }] }
+    : {}),
+});

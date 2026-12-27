@@ -1,7 +1,8 @@
 import { z } from "zod";
-import type { Backend, Conversation, Ticket } from "./backend.js";
+import type { Backend, Conversation, Order, StoredMessage, Ticket } from "./backend.js";
 import type { Gateway } from "./gateway.js";
-import { toTicket } from "./pluggie.js";
+
+export const TICKET_STATUS = ["open", "pending", "resolved"] as const;
 
 const articleData = z.object({
   slug: z.string(),
@@ -38,28 +39,12 @@ const inboxSchema = z.object({
       id: z.string(),
       title: z.string(),
       body: z.string().default(""),
-      read: z.boolean().default(false),
+      readAt: z.string().nullable(),
       createdAt: z.string().default(""),
     }),
   ),
   unread: z.number().default(0),
 });
-const conversationRow = z.object({
-  customer_email: z.string(),
-  status: z.enum(["open", "handoff", "closed"]).default("open"),
-  assigned_to: z.string().default(""),
-  last_message: z.string().default(""),
-});
-const ticketRow = z.object({
-  subject: z.string(),
-  body: z.string().default(""),
-  customer_email: z.string(),
-  priority: z.string().default("normal"),
-  status: z.string().default("open"),
-  conversation_id: z.string().default(""),
-  at: z.string().default(""),
-});
-
 export interface Stats {
   conversations: Record<string, number>;
   tickets: Record<string, number>;
@@ -70,10 +55,34 @@ export interface Stats {
   selfServeRate: number;
 }
 
+export interface Notices {
+  items: Array<{ id: string; title: string; body: string; readAt: string | null; createdAt: string }>;
+  unread: number;
+}
+export interface CustomerFile {
+  email: string;
+  orders: Order[];
+  tickets: Ticket[];
+  conversations: Conversation[];
+}
+
+/** What the staff workspace can do beyond the backend's own reads. */
+export interface Desk {
+  stats(): Promise<Stats>;
+  /** Alerts for the team that nobody has marked as read. */
+  inbox(): Promise<Notices>;
+  clearInbox(): Promise<void>;
+  customer(email: string): Promise<CustomerFile>;
+  setTicketStatus(id: string, status: (typeof TICKET_STATUS)[number]): Promise<void>;
+  agentReply(conversationId: string, agent: string, text: string): Promise<StoredMessage | null>;
+  addArticle(article: Article): Promise<{ id: string }>;
+  reindex(): Promise<{ indexed: number; at: string }>;
+}
+
 const asRecord = (g: z.infer<typeof groups>): Record<string, number> =>
   Object.fromEntries(g.groups.map((x) => [x.key ?? "none", x.results[0]?.value ?? 0]));
 
-export class AdminOps {
+export class AdminOps implements Desk {
   constructor(
     private readonly gw: Gateway,
     private readonly backend: Backend,
@@ -111,48 +120,51 @@ export class AdminOps {
     };
   }
 
-  async conversations(): Promise<Array<Conversation & { at: string }>> {
-    const res = await this.gw.tool(
-      "conversations.list",
-      "query_entries",
-      { collection: "conversations", limit: 50, orderBy: { field: "at", dir: "desc" } },
-      rows(conversationRow.extend({ at: z.string().default("") })),
-    );
-    return res.entries.map((e) => ({
-      id: e.id,
-      customerEmail: e.data.customer_email,
-      status: e.data.status,
-      assignedTo: e.data.assigned_to,
-      lastMessage: e.data.last_message,
-      at: e.data.at,
-    }));
+  async customer(email: string): Promise<CustomerFile> {
+    const [orders, tickets, conversations] = await Promise.all([
+      this.backend.listOrders(email),
+      this.backend.listTickets(email),
+      this.backend.listConversations(email),
+    ]);
+    return { email, orders, tickets, conversations };
   }
 
-  async tickets(): Promise<Ticket[]> {
-    const res = await this.gw.tool(
-      "tickets.list",
-      "query_entries",
-      { collection: "tickets", limit: 50, orderBy: { field: "at", dir: "desc" } },
-      rows(ticketRow),
+  async setTicketStatus(id: string, status: (typeof TICKET_STATUS)[number]): Promise<void> {
+    await this.gw.tool(
+      "tickets.update",
+      "update_entry",
+      { collection: "tickets", id, data: { status } },
+      z.unknown(),
     );
-    return res.entries.map(toTicket);
   }
 
-  async inbox(): Promise<z.infer<typeof inboxSchema>> {
-    return this.gw.svc(
+  async inbox(): Promise<Notices> {
+    const all = await this.gw.svc(
       "notify.inbox",
       "GET",
       "/notify/inbox/support-agents",
       undefined,
       inboxSchema,
     );
+    return { ...all, items: all.items.filter((i) => i.readAt === null) };
   }
 
-  /** A person answers: the conversation is theirs from now on. */
-  async agentReply(conversationId: string, agent: string, text: string): Promise<void> {
-    const c = await this.backend.getConversation(conversationId);
-    if (!c) throw new Error(`conversation ${conversationId} not found`);
-    await this.backend.addMessage({
+  async clearInbox(): Promise<void> {
+    const { items } = await this.inbox();
+    if (items.length === 0) return;
+    await this.gw.svc(
+      "notify.inbox.read",
+      "POST",
+      "/notify/inbox/support-agents/read",
+      { ids: items.map((i) => i.id) },
+      z.unknown(),
+    );
+  }
+
+  /** A person answers: the conversation is theirs from now on. Null when there is no such one. */
+  async agentReply(conversationId: string, agent: string, text: string): Promise<StoredMessage | null> {
+    if (!(await this.backend.getConversation(conversationId))) return null;
+    const message = await this.backend.addMessage({
       conversationId,
       role: "agent",
       body: text,
@@ -164,11 +176,14 @@ export class AdminOps {
       assignedTo: agent,
       lastMessage: text.slice(0, 200),
     });
+    return message;
   }
 
   /** Stores the article, then puts it in the search index so the next question can find it. */
   async addArticle(article: Article): Promise<{ id: string }> {
-    const body = { collection: "articles", data: article };
+    const { source_file, ...content } = article;
+    // An edit without a file keeps the name of the file the article came from.
+    const body = { collection: "articles", data: source_file ? article : content };
     const existing = await this.gw.tool(
       "articles.find",
       "query_entries",

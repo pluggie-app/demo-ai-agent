@@ -4,3 +4,7 @@ node_modules
 dist
 worker.env
 __pycache__/
+.dev.vars
+.secrets
+.local/
+.cloudflare
