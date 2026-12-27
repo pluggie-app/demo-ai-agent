@@ -1,19 +1,16 @@
-import { createRemoteJWKSet, customFetch, errors, jwtVerify } from "jose";
 import { z } from "zod";
 import type { FetchFn, Gateway } from "./gateway.js";
+import { GatewayError } from "./gateway.js";
+import {
+  Realm,
+  realmUrl,
+  SignInError,
+  toPerson,
+  userSchema,
+  type Person,
+  type Session,
+} from "./realm.js";
 
-export interface Person {
-  id: string;
-  email: string;
-  name: string;
-}
-export interface Session {
-  person: Person;
-  accessToken: string;
-  accessSeconds: number;
-  refreshToken: string;
-  refreshExpiresAt: Date;
-}
 export interface Member {
   id: string;
   email: string;
@@ -29,16 +26,6 @@ export interface Invitation {
   link: string;
 }
 
-/** A refusal the person can act on: wrong password, expired invitation, too many tries. */
-export class StaffError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
 /** Who may open the console. People join by invitation only; there is no sign-up. */
 export interface StaffAuth {
   signIn(email: string, password: string): Promise<Session>;
@@ -52,114 +39,47 @@ export interface StaffAuth {
   setStatus(id: string, status: Member["status"]): Promise<void>;
 }
 
-const text = z
-  .string()
-  .nullish()
-  .transform((v) => v ?? "");
-const userSchema = z.object({ id: z.string(), email: text, name: text });
-const sessionSchema = z.object({
-  status: z.literal("signed_in"),
-  accessToken: z.string(),
-  expiresIn: z.number(),
-  refreshToken: z.string(),
-  refreshExpiresAt: z.coerce.date(),
-  user: userSchema,
-});
 const membersSchema = z.object({
   users: z.array(
     userSchema.extend({
       status: z.enum(["active", "disabled"]),
       emailVerified: z.boolean(),
-      lastSignInAt: text,
+      lastSignInAt: z
+        .string()
+        .nullish()
+        .transform((v) => v ?? ""),
     }),
   ),
 });
 const inviteSchema = z.object({ emailed: z.boolean(), token: z.string().nullable() });
-const errorSchema = z.object({ error: z.string() });
-const claimsSchema = z.object({ sub: z.string(), email: text, name: text });
-
-const STAFF_TOKEN_TYPE = "plg-staff+jwt";
-type KeySet = ReturnType<typeof createRemoteJWKSet>;
-const keySets = new Map<string, KeySet>();
-function keySet(url: string, fetchFn: FetchFn): KeySet {
-  const known = keySets.get(url);
-  if (known) return known;
-  const created = createRemoteJWKSet(new URL(url), { [customFetch]: fetchFn });
-  keySets.set(url, created);
-  return created;
-}
-
-const person = (u: z.infer<typeof userSchema>): Person => ({
-  id: u.id,
-  email: u.email,
-  name: u.name || u.email,
-});
 
 /** Pluggie Auth's staff realm: public sign-in routes, plus owner operations through the gateway. */
 export class PluggieStaff implements StaffAuth {
-  private readonly issuer: string;
+  private readonly realm: Realm;
 
   constructor(
     private readonly gw: Gateway,
     baseUrl: string,
     environmentId: string,
-    private readonly fetchFn: FetchFn = (input, init) => fetch(input, init),
+    fetchFn?: FetchFn,
   ) {
-    this.issuer = `${baseUrl}/api/v1/_svc/auth/id/${environmentId}/staff`;
-  }
-
-  private async post(path: string, body: unknown): Promise<unknown> {
-    const res = await this.fetchFn(`${this.issuer}${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    if (res.status === 204) return null;
-    const answer: unknown = await res.json();
-    if (res.ok) return answer;
-    const parsed = errorSchema.safeParse(answer);
-    throw new StaffError(res.status, parsed.success ? parsed.data.error : "Sign-in failed.");
-  }
-
-  private async session(path: string, body: unknown): Promise<Session> {
-    const s = sessionSchema.parse(await this.post(path, body));
-    return {
-      person: person(s.user),
-      accessToken: s.accessToken,
-      accessSeconds: s.expiresIn,
-      refreshToken: s.refreshToken,
-      refreshExpiresAt: s.refreshExpiresAt,
-    };
+    this.realm = new Realm(`${realmUrl(baseUrl, environmentId)}/staff`, "plg-staff+jwt", fetchFn);
   }
 
   signIn(email: string, password: string): Promise<Session> {
-    return this.session("/sign-in", { email, password });
+    return this.realm.session("/sign-in", { email, password });
   }
   accept(token: string, password: string): Promise<Session> {
-    return this.session("/accept", { token, password });
+    return this.realm.session("/accept", { token, password });
   }
   refresh(refreshToken: string): Promise<Session> {
-    return this.session("/refresh", { refreshToken });
+    return this.realm.session("/refresh", { refreshToken });
   }
-  async signOut(refreshToken: string): Promise<void> {
-    await this.post("/sign-out", { refreshToken });
+  signOut(refreshToken: string): Promise<void> {
+    return this.realm.signOut(refreshToken);
   }
-
-  async verify(accessToken: string): Promise<Person | null> {
-    try {
-      const { payload } = await jwtVerify(
-        accessToken,
-        keySet(`${this.issuer}/.well-known/jwks.json`, this.fetchFn),
-        { issuer: this.issuer, typ: STAFF_TOKEN_TYPE, algorithms: ["EdDSA"] },
-      );
-      const claims = claimsSchema.parse(payload);
-      return person({ id: claims.sub, email: claims.email, name: claims.name });
-    } catch (err) {
-      // An unreachable key set is an outage, not a bad token.
-      if (err instanceof errors.JWKSTimeout) throw err;
-      if (err instanceof errors.JOSEError) return null;
-      throw err;
-    }
+  verify(accessToken: string): Promise<Person | null> {
+    return this.realm.verify(accessToken);
   }
 
   async members(): Promise<Member[]> {
@@ -171,7 +91,7 @@ export class PluggieStaff implements StaffAuth {
       membersSchema,
     );
     return res.users.map((u) => ({
-      ...person(u),
+      ...toPerson(u),
       status: u.status,
       joined: u.emailVerified,
       lastSignInAt: u.lastSignInAt,
@@ -179,13 +99,17 @@ export class PluggieStaff implements StaffAuth {
   }
 
   async invite(input: { email: string; name: string; acceptUrl: string }): Promise<Invitation> {
-    const res = await this.gw.svc(
-      "auth.staff.invite",
-      "POST",
-      "/auth/v1/staff/invite",
-      input,
-      inviteSchema,
-    );
+    const res = await this.gw
+      .svc("auth.staff.invite", "POST", "/auth/v1/staff/invite", input, inviteSchema)
+      .catch((err: unknown) => {
+        // Pluggie answers 500 or 412 while the environment has no working mail service.
+        if (err instanceof GatewayError && (err.status === 500 || err.status === 412))
+          throw new SignInError(
+            503,
+            "The invitation was not sent: email is not set up for this workspace yet.",
+          );
+        throw err;
+      });
     const link = new URL(input.acceptUrl);
     if (res.token) link.searchParams.set("invite", res.token);
     return { emailed: res.emailed, link: res.token ? link.toString() : "" };

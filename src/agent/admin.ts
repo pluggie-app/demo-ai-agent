@@ -1,7 +1,6 @@
 import { z } from "zod";
-import type { Backend, Conversation, StoredMessage, Ticket } from "./backend.js";
+import type { Backend, Conversation, Order, StoredMessage, Ticket } from "./backend.js";
 import type { Gateway } from "./gateway.js";
-import { toTicket } from "./pluggie.js";
 
 export const TICKET_STATUS = ["open", "pending", "resolved"] as const;
 
@@ -46,39 +45,6 @@ const inboxSchema = z.object({
   ),
   unread: z.number().default(0),
 });
-const conversationRow = z.object({
-  customer_email: z.string(),
-  status: z.enum(["open", "handoff", "closed"]).default("open"),
-  assigned_to: z.string().default(""),
-  last_message: z.string().default(""),
-});
-const ticketRow = z.object({
-  subject: z.string(),
-  body: z.string().default(""),
-  customer_email: z.string(),
-  priority: z.string().default("normal"),
-  status: z.string().default("open"),
-  conversation_id: z.string().default(""),
-  at: z.string().default(""),
-});
-
-const bookingsSchema = z.object({
-  items: z.array(
-    z.object({
-      id: z.string(),
-      start: z.string(),
-      status: z.string(),
-      contact: z.object({ email: z.string().default("") }),
-    }),
-  ),
-});
-export interface Callback {
-  id: string;
-  start: string;
-  status: string;
-  customerEmail: string;
-}
-
 export interface Stats {
   conversations: Record<string, number>;
   tickets: Record<string, number>;
@@ -89,10 +55,32 @@ export interface Stats {
   selfServeRate: number;
 }
 
+export interface Notices {
+  items: Array<{ id: string; title: string; body: string; read: boolean; createdAt: string }>;
+  unread: number;
+}
+export interface CustomerFile {
+  email: string;
+  orders: Order[];
+  tickets: Ticket[];
+  conversations: Conversation[];
+}
+
+/** What the staff workspace can do beyond the backend's own reads. */
+export interface Desk {
+  stats(): Promise<Stats>;
+  inbox(): Promise<Notices>;
+  customer(email: string): Promise<CustomerFile>;
+  setTicketStatus(id: string, status: (typeof TICKET_STATUS)[number]): Promise<void>;
+  agentReply(conversationId: string, agent: string, text: string): Promise<StoredMessage | null>;
+  addArticle(article: Article): Promise<{ id: string }>;
+  reindex(): Promise<{ indexed: number; at: string }>;
+}
+
 const asRecord = (g: z.infer<typeof groups>): Record<string, number> =>
   Object.fromEntries(g.groups.map((x) => [x.key ?? "none", x.results[0]?.value ?? 0]));
 
-export class AdminOps {
+export class AdminOps implements Desk {
   constructor(
     private readonly gw: Gateway,
     private readonly backend: Backend,
@@ -130,31 +118,13 @@ export class AdminOps {
     };
   }
 
-  async conversations(): Promise<Array<Conversation & { at: string }>> {
-    const res = await this.gw.tool(
-      "conversations.list",
-      "query_entries",
-      { collection: "conversations", limit: 50, orderBy: { field: "at", dir: "desc" } },
-      rows(conversationRow.extend({ at: z.string().default("") })),
-    );
-    return res.entries.map((e) => ({
-      id: e.id,
-      customerEmail: e.data.customer_email,
-      status: e.data.status,
-      assignedTo: e.data.assigned_to,
-      lastMessage: e.data.last_message,
-      at: e.data.at,
-    }));
-  }
-
-  async tickets(): Promise<Ticket[]> {
-    const res = await this.gw.tool(
-      "tickets.list",
-      "query_entries",
-      { collection: "tickets", limit: 50, orderBy: { field: "at", dir: "desc" } },
-      rows(ticketRow),
-    );
-    return res.entries.map(toTicket);
+  async customer(email: string): Promise<CustomerFile> {
+    const [orders, tickets, conversations] = await Promise.all([
+      this.backend.listOrders(email),
+      this.backend.listTickets(email),
+      this.backend.listConversations(email),
+    ]);
+    return { email, orders, tickets, conversations };
   }
 
   async setTicketStatus(id: string, status: (typeof TICKET_STATUS)[number]): Promise<void> {
@@ -166,22 +136,7 @@ export class AdminOps {
     );
   }
 
-  /** Booked callbacks, soonest first. */
-  async callbacks(): Promise<Callback[]> {
-    const res = await this.gw.svc(
-      "scheduling.list",
-      "GET",
-      "/scheduling/bookings?resource=callbacks&limit=100",
-      undefined,
-      bookingsSchema,
-    );
-    return res.items
-      .filter((b) => b.status !== "cancelled")
-      .map((b) => ({ id: b.id, start: b.start, status: b.status, customerEmail: b.contact.email }))
-      .sort((a, b) => a.start.localeCompare(b.start));
-  }
-
-  async inbox(): Promise<z.infer<typeof inboxSchema>> {
+  async inbox(): Promise<Notices> {
     return this.gw.svc(
       "notify.inbox",
       "GET",
@@ -191,10 +146,9 @@ export class AdminOps {
     );
   }
 
-  /** A person answers: the conversation is theirs from now on. */
-  async agentReply(conversationId: string, agent: string, text: string): Promise<StoredMessage> {
-    const c = await this.backend.getConversation(conversationId);
-    if (!c) throw new Error(`conversation ${conversationId} not found`);
+  /** A person answers: the conversation is theirs from now on. Null when there is no such one. */
+  async agentReply(conversationId: string, agent: string, text: string): Promise<StoredMessage | null> {
+    if (!(await this.backend.getConversation(conversationId))) return null;
     const message = await this.backend.addMessage({
       conversationId,
       role: "agent",
@@ -210,23 +164,11 @@ export class AdminOps {
     return message;
   }
 
-  async articles(): Promise<Array<Pick<Article, "slug" | "title" | "category">>> {
-    const res = await this.gw.tool(
-      "articles.list",
-      "query_entries",
-      { collection: "articles", limit: 100, orderBy: { field: "title", dir: "asc" } },
-      rows(articleData),
-    );
-    return res.entries.map(({ data }) => ({
-      slug: data.slug,
-      title: data.title,
-      category: data.category,
-    }));
-  }
-
   /** Stores the article, then puts it in the search index so the next question can find it. */
   async addArticle(article: Article): Promise<{ id: string }> {
-    const body = { collection: "articles", data: article };
+    const { source_file, ...content } = article;
+    // An edit without a file keeps the name of the file the article came from.
+    const body = { collection: "articles", data: source_file ? article : content };
     const existing = await this.gw.tool(
       "articles.find",
       "query_entries",

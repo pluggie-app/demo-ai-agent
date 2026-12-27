@@ -1,10 +1,13 @@
 import { extractAnswer, isRelevant } from "./answer.js";
 import {
   CallbackUnavailable,
+  ConversationClosed,
   type Backend,
   type Conversation,
   type StoredMessage,
 } from "./backend.js";
+import { isDemo } from "./customers.js";
+import { GatewayError } from "./gateway.js";
 import { classify } from "./intent.js";
 
 export interface AgentReply {
@@ -17,6 +20,9 @@ export interface AgentReply {
   sources: string[];
 }
 
+/** One customer cannot fill the calendar; the demo accounts are shared by many people. */
+const MAX_CALLS = 3;
+
 const FALLBACK =
   "I could not find that in our help articles. I can open a ticket, book a callback, or hand you to a person: just say which.";
 
@@ -27,7 +33,7 @@ export async function handleTurn(
   text: string,
   now: Date = new Date(),
 ): Promise<AgentReply> {
-  if (conversation.status === "closed") throw new Error("this conversation is closed");
+  if (conversation.status === "closed") throw new ConversationClosed();
   const [sent, reply] = await Promise.all([
     backend.addMessage({
       conversationId: conversation.id,
@@ -79,15 +85,16 @@ async function decide(
   text: string,
   now: Date,
 ): Promise<Decision | null> {
-  if (c.status === "handoff") {
-    if (c.assignedTo) return null;
+  const intent = classify(text, now);
+  if (c.status === "handoff" && c.assignedTo) return null;
+  // While the customer waits for a person, Beacon still looks up orders: that only reads.
+  if (c.status === "handoff" && intent.kind !== "order") {
     return {
       body: "A person has this conversation and will reply here soon.",
       tool: "",
       sources: [],
     };
   }
-  const intent = classify(text, now);
   switch (intent.kind) {
     case "order": {
       const order = await backend.findOrder(intent.orderNo, c.customerEmail);
@@ -115,6 +122,19 @@ async function decide(
         return {
           body: "When should we call? Say a time, like “tomorrow at 10:00”.",
           tool: "",
+          sources: [],
+        };
+      const upcoming = await backend.listCallbacks(c.customerEmail);
+      if (upcoming.some((b) => new Date(b.start).getTime() === intent.start?.getTime()))
+        return {
+          body: `Booked. We will call you on ${slotText(intent.start)}.`,
+          tool: "book_callback",
+          sources: [],
+        };
+      if (upcoming.length >= MAX_CALLS && !isDemo(c.customerEmail))
+        return {
+          body: `You already have ${MAX_CALLS} calls booked. Cancel one in your account first.`,
+          tool: "book_callback",
           sources: [],
         };
       try {
@@ -179,9 +199,13 @@ async function decide(
         .slice(0, 3)
         .map((p) => `## ${p.title}\n${p.body}`)
         .join("\n\n");
-      const completion = await backend.complete(intent.query, context);
+      const completion = await backend.complete(intent.query, context).catch((err: unknown) => {
+        if (!(err instanceof GatewayError)) throw err;
+        console.error("the model did not answer; quoting the article instead", err.message);
+        return null;
+      });
       // The built-in fake model only echoes its prompt, so its text is never shown to a customer.
-      const body = completion.provider === "fake" ? extract : completion.text;
+      const body = !completion || completion.provider === "fake" ? extract : completion.text;
       return { body, tool: "", sources: passages.slice(0, 3).map((p) => p.slug) };
     }
   }

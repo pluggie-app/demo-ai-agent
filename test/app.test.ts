@@ -1,18 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { AdminOps } from "../src/agent/admin.js";
-import { handle, slugify, type AppDeps } from "../src/agent/app.js";
-import { Gateway } from "../src/agent/gateway.js";
-import { ARTICLES, MemoryBackend, MemoryStaff } from "./memory.js";
+import { handle, type AppDeps } from "../src/agent/app.js";
+import { LIMITS } from "../src/agent/customer-api.js";
+import { slugify } from "../src/agent/staff-api.js";
+import { ARTICLES, MemoryBackend, MemoryCustomers, MemoryDesk, MemoryStaff, ORDERS } from "./memory.js";
 
 function deps(): { deps: AppDeps; backend: MemoryBackend } {
   const backend = new MemoryBackend();
   backend.articles = ARTICLES;
-  const gw = new Gateway("http://x", "t", async () => new Response("{}"));
+  backend.orders = ORDERS;
   return {
     backend,
     deps: {
       backend,
-      admin: new AdminOps(gw, backend),
+      desk: new MemoryDesk(backend),
+      customers: new MemoryCustomers(),
       staff: new MemoryStaff(),
       now: () => new Date("2026-12-23T12:00:00Z"),
     },
@@ -20,43 +21,105 @@ function deps(): { deps: AppDeps; backend: MemoryBackend } {
 }
 const SAM = { email: "sam@example.com", password: "correct horse battery" };
 const STAFF = { cookie: "beacon_access=access" };
+const ADA = { cookie: "beacon_customer=customer:ada%40example.com" };
+const GRACE = { cookie: "beacon_customer=customer:grace%40example.com" };
+const get = (path: string, headers: Record<string, string> = {}) =>
+  new Request(`http://app${path}`, { headers });
 const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
   new Request(`http://app${path}`, { method: "POST", body: JSON.stringify(body), headers });
 
 describe("app", () => {
-  it("serves the pages", async () => {
+  it("serves every page a visitor can open", async () => {
     const { deps: d } = deps();
-    expect(await (await handle(new Request("http://app/"), d)).text()).toContain(
-      "How can we help?",
-    );
-    expect(await (await handle(new Request("http://app/admin"), d)).text()).toContain("Sign in");
+    for (const path of [
+      "/", "/features", "/pricing", "/about", "/contact", "/privacy", "/terms", "/stack", "/help",
+      "/help/returns-and-refunds", "/chat", "/sign-in", "/sign-up", "/forgot-password", "/account", "/admin",
+    ]) {
+      const page = await handle(get(path), d);
+      expect(page.status, path).toBe(200);
+      expect(await page.text(), path).toMatch(/<title>[^<]*Beacon[^<]*<\/title>/);
+    }
   });
-  it("runs a chat end to end", async () => {
+  it("searches the help centre and escapes what was typed", async () => {
     const { deps: d } = deps();
-    const started = await handle(post("/api/conversations", { email: "ada@example.com" }), d);
+    const found = await (await handle(get("/help?q=express%20shipping"), d)).text();
+    expect(found).toContain("/help/shipping-times-and-costs");
+    const odd = await (await handle(get("/help?q=%3Cscript%3Ealert(1)"), d)).text();
+    expect(odd).not.toContain("<script>alert");
+    expect(odd).toContain("Nothing found");
+  });
+  it("runs a chat end to end for the signed-in customer", async () => {
+    const { deps: d, backend } = deps();
+    const started = await handle(post("/api/conversations", { email: "grace@example.com" }, ADA), d);
     expect(started.status).toBe(201);
     const { id } = (await started.json()) as { id: string };
+    expect(backend.conversations.get(id)?.customerEmail).toBe("ada@example.com");
     const answered = await handle(
-      post(`/api/conversations/${id}/messages`, { text: "How long does standard shipping take?" }),
+      post(`/api/conversations/${id}/messages`, { text: "How long does standard shipping take?" }, ADA),
       d,
     );
-    const j = (await answered.json()) as { sources: string[] };
-    expect(j.sources).toContain("shipping-times-and-costs");
-    const thread = (await (
-      await handle(new Request(`http://app/api/conversations/${id}/messages`), d)
-    ).json()) as { messages: unknown[] };
-    expect(thread.messages).toHaveLength(2);
+    expect(await answered.json()).toMatchObject({ sources: ["shipping-times-and-costs"] });
+    const thread = await handle(get(`/api/conversations/${id}/messages`, ADA), d);
+    expect(((await thread.json()) as { messages: unknown[] }).messages).toHaveLength(2);
   });
-  it("validates input", async () => {
+  it("keeps one customer out of another's chat, orders and calls", async () => {
+    const { deps: d, backend } = deps();
+    const c = await backend.createConversation("ada@example.com");
+    const call = await backend.bookCallback({ email: "ada@example.com", start: new Date() });
+    const chat = `/api/conversations/${c.id}/messages`;
+    expect((await handle(get(chat, GRACE), d)).status).toBe(404);
+    expect((await handle(post(chat, { text: "hi" }, GRACE), d)).status).toBe(404);
+    expect((await handle(post(`/api/bookings/${call.id}/cancel`, {}, GRACE), d)).status).toBe(404);
+    expect(backend.bookings).toHaveLength(1);
+    const mine = (await (await handle(get("/api/account", GRACE), d)).json()) as {
+      orders: Array<{ orderNo: string }>;
+      chats: unknown[];
+    };
+    expect(mine.orders.map((o) => o.orderNo)).toEqual(["BX-2001"]);
+    expect(mine.chats).toEqual([]);
+    expect((await handle(post(`/api/bookings/${call.id}/cancel`, {}, ADA), d)).status).toBe(200);
+  });
+  it("keeps the two kinds of session apart", async () => {
     const { deps: d } = deps();
-    expect((await handle(post("/api/conversations", { email: "nope" }), d)).status).toBe(422);
-    expect(
-      (await handle(new Request("http://app/api/conversations/missing/messages"), d)).status,
-    ).toBe(404);
-    expect(
-      (await handle(new Request("http://app/api/conversations", { method: "POST", body: "{" }), d))
-        .status,
-    ).toBe(400);
+    expect((await handle(get("/api/admin/stats", { cookie: "beacon_access=customer:ada%40example.com" }), d)).status).toBe(401);
+    expect((await handle(get("/api/admin/stats", ADA), d)).status).toBe(401);
+    expect((await handle(get("/api/account", { cookie: "beacon_customer=access" }), d)).status).toBe(401);
+    expect((await handle(get("/api/account", STAFF), d)).status).toBe(401);
+    expect((await handle(post("/api/conversations", {}), d)).status).toBe(401);
+  });
+  it("signs a customer up, in and out without returning a token", async () => {
+    const { deps: d } = deps();
+    const kim = { name: "Kim", email: "Kim@Example.com", password: "correct horse battery" };
+    const joined = await handle(post("/api/session/sign-up", kim), d);
+    expect(await joined.json()).toEqual({ person: { email: "kim@example.com", name: "Kim", demo: false } });
+    for (const c of joined.headers.getSetCookie()) expect(c).toMatch(/HttpOnly; Secure; SameSite=Lax$/);
+    expect((await handle(post("/api/session/sign-up", kim), d)).status).toBe(409);
+    expect((await handle(post("/api/session/sign-up", { ...kim, password: "short" }), d)).status).toBe(422);
+    expect((await handle(post("/api/session/sign-in", kim), d)).status).toBe(200);
+    const demo = await handle(post("/api/session/demo", { customer: "ada" }), d);
+    expect(await demo.json()).toMatchObject({ person: { email: "ada@example.com", demo: true } });
+    const out = await handle(post("/api/session/sign-out", {}, ADA), d);
+    expect(out.headers.getSetCookie().every((c) => c.includes("Max-Age=0"))).toBe(true);
+  });
+  it("refuses writes from another site, bad JSON and a closed chat", async () => {
+    const { deps: d, backend } = deps();
+    const foreign = post("/api/conversations", {}, { ...ADA, origin: "https://evil.example" });
+    expect((await handle(foreign, d)).status).toBe(403);
+    const broken = new Request("http://app/api/session/sign-in", { method: "POST", body: "{" });
+    expect((await handle(broken, d)).status).toBe(400);
+    const c = await backend.createConversation("ada@example.com");
+    expect((await handle(post(`/api/admin/conversations/${c.id}/status`, { status: "closed" }, STAFF), d)).status).toBe(200);
+    expect((await handle(post(`/api/conversations/${c.id}/messages`, { text: "hi" }, ADA), d)).status).toBe(409);
+  });
+  it("limits how many chats an account starts in a day", async () => {
+    const { deps: d } = deps();
+    await handle(post("/api/session/sign-up", { name: "Kim", email: "kim@example.com", password: "correct horse battery" }), d);
+    const kim = { cookie: "beacon_customer=customer:kim%40example.com" };
+    const codes: number[] = [];
+    for (let i = 0; i <= LIMITS.chatsPerDay; i++)
+      codes.push((await handle(post("/api/conversations", {}, kim), d)).status);
+    expect(codes.slice(0, -1).every((c) => c === 201)).toBe(true);
+    expect(codes.at(-1)).toBe(429);
   });
   it("guards the admin API", async () => {
     const { deps: d } = deps();

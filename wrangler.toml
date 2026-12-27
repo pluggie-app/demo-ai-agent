@@ -3,6 +3,10 @@ main = "src/worker.ts"
 compatibility_date = "2026-08-01"
 # No nodejs_compat: the app uses Web standards only.
 
+# Styles, scripts, fonts and pictures; every other path runs the Worker.
+[assets]
+directory = "public"
+
 # Secrets (never in this file): PLUGGIE_TOKEN, DEMO_PASSWORD.
 [vars]
 PLUGGIE_API_URL = "https://pluggie.app"
