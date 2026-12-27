@@ -14,7 +14,23 @@ const CLOCK_FORMS = [
   /\b(\d{1,2}):(\d{2})()\b/,
 ];
 
-/** Reads "tomorrow at 10", "at 3:30pm" or an ISO time; `null` when no time was given. */
+const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const HANDOFF = [
+  /\b(human|real person|agent|representative|operator)\b/i,
+  /\b(talk|speak|chat|connect me|transfer me|put me through)\b.*\b(person|someone|somebody|staff|your team)\b/i,
+];
+
+/** "Open a ticket: my parcel is broken" becomes "My parcel is broken". */
+function ticketSubject(text: string): string {
+  const about = text.replace(
+    /^.*?\b(?:ticket|case)\b\s*(?:please\b)?[\s:,.-]*(?:(?:for|about)\b)?\s*/i,
+    "",
+  );
+  const subject = about || text;
+  return (subject[0]?.toUpperCase() + subject.slice(1)).slice(0, 120);
+}
+
+/** Reads "tomorrow at 10", "Tuesday at 3:30pm" or an ISO time; `null` when no time was given. */
 export function parseCallbackTime(text: string, now: Date): Date | null {
   const iso = /\b(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})\b/.exec(text);
   if (iso) return new Date(`${iso[1]}T${iso[2]}:00Z`);
@@ -29,7 +45,11 @@ export function parseCallbackTime(text: string, now: Date): Date | null {
   const day = new Date(
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hour, minute),
   );
-  if (/\btomorrow\b/i.test(text) || day <= now) day.setUTCDate(day.getUTCDate() + 1);
+  const weekday = WEEKDAYS.findIndex((name) => new RegExp(`\\b${name}\\b`, "i").test(text));
+  if (weekday >= 0) {
+    day.setUTCDate(day.getUTCDate() + ((weekday - day.getUTCDay() + 7) % 7));
+    if (day <= now) day.setUTCDate(day.getUTCDate() + 7);
+  } else if (/\btomorrow\b/i.test(text) || day <= now) day.setUTCDate(day.getUTCDate() + 1);
   return day;
 }
 
@@ -39,9 +59,9 @@ export function classify(text: string, now: Date): Intent {
   if (/\b(call\s?-?back|call me|phone me|ring me)\b/i.test(t)) {
     return { kind: "callback", start: parseCallbackTime(t, now) };
   }
-  if (/\b(human|real person|agent|representative|operator)\b/i.test(t)) return { kind: "handoff" };
+  if (HANDOFF.some((re) => re.test(t))) return { kind: "handoff" };
   if (/\b(open|create|raise|file|log)\b.*\b(ticket|case)\b|\bticket\b.*\b(please|for)\b/i.test(t)) {
-    return { kind: "ticket", subject: t.slice(0, 120) };
+    return { kind: "ticket", subject: ticketSubject(t) };
   }
   if (order && /\b(order|track|where|status|shipped|delivery|arrive)\b/i.test(t)) {
     return { kind: "order", orderNo: order[1]!.toUpperCase() };

@@ -44,6 +44,13 @@ export interface Completion {
   provider: string;
 }
 
+/** The slot cannot be booked: someone has it, or it is outside opening hours. */
+export class CallbackUnavailable extends Error {
+  constructor(readonly reason: "taken" | "closed") {
+    super(`callback slot ${reason}`);
+  }
+}
+
 /** Everything the agent needs from Pluggie; one implementation talks HTTP, the tests use memory. */
 export interface Backend {
   search(query: string): Promise<Passage[]>;

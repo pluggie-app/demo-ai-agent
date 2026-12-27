@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { terms, type Passage } from "./answer.js";
+import { CallbackUnavailable } from "./backend.js";
 import type {
   Backend,
   Completion,
@@ -10,7 +11,7 @@ import type {
   StoredMessage,
   Ticket,
 } from "./backend.js";
-import type { Gateway } from "./gateway.js";
+import { GatewayError, type Gateway } from "./gateway.js";
 
 const entry = <T extends z.ZodType>(data: T) => z.object({ id: z.string(), data });
 const page = <T extends z.ZodType>(data: T) => z.object({ entries: z.array(entry(data)) });
@@ -166,21 +167,29 @@ export class PluggieBackend implements Backend {
     key: string;
   }): Promise<{ id: string; start: string }> {
     const end = new Date(input.start.getTime() + 30 * 60_000);
-    const res = await this.gw.svc(
-      "scheduling.book",
-      "POST",
-      "/scheduling/bookings",
-      {
-        resource: "callbacks",
-        start: input.start.toISOString(),
-        end: end.toISOString(),
-        subject: input.subject,
-        contact: { email: input.email },
-        idempotencyKey: input.key,
-      },
-      bookingSchema,
-    );
-    return res.booking;
+    const booking = {
+      resource: "callbacks",
+      start: input.start.toISOString(),
+      end: end.toISOString(),
+      subject: input.subject,
+      contact: { email: input.email },
+      idempotencyKey: input.key,
+    };
+    try {
+      const res = await this.gw.svc(
+        "scheduling.book",
+        "POST",
+        "/scheduling/bookings",
+        booking,
+        bookingSchema,
+      );
+      return res.booking;
+    } catch (err) {
+      if (err instanceof GatewayError && err.status === 409) throw new CallbackUnavailable("taken");
+      if (err instanceof GatewayError && err.status === 400)
+        throw new CallbackUnavailable("closed");
+      throw err;
+    }
   }
 
   async createTicket(input: {

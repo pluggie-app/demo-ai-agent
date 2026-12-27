@@ -10,14 +10,17 @@
   "scripts": {
     "apply": "tsx --env-file-if-exists=.env src/apply.ts",
     "seed": "python seed/seed.py",
+    "invite": "tsx --env-file-if-exists=.env src/invite.ts",
     "dev": "tsx --env-file-if-exists=.env src/node.ts",
-    "deploy": "wrangler deploy",
+    "dev:memory": "tsx test/preview.ts",
+    "deploy": "wrangler deploy --name beacon-next",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "lint": "oxlint --deny-warnings",
     "check": "npm run lint && npm run typecheck && npm test"
   },
   "dependencies": {
+    "jose": "^6.3.1",
     "yaml": "^2.8.0",
     "zod": "^4.6.7"
   },

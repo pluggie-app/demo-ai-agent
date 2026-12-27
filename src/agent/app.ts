@@ -1,26 +1,33 @@
 import { z } from "zod";
-import { AdminOps } from "./admin.js";
+import { AdminOps, TICKET_STATUS } from "./admin.js";
 import { handleTurn } from "./agent.js";
 import type { Backend } from "./backend.js";
 import { Gateway, GatewayError, type FetchFn } from "./gateway.js";
 import { PluggieBackend } from "./pluggie.js";
-import { adminPage, chatPage } from "./ui.js";
+import { PluggieStaff, StaffError, type Session, type StaffAuth } from "./staff.js";
+import { chatPage } from "./ui/chat.js";
+import { consolePage } from "./ui/console.js";
 
 export const agentEnvSchema = z.object({
   PLUGGIE_API_URL: z.url(),
   /** An environment token (scope mcp). Server-side only. */
   PLUGGIE_TOKEN: z.string().min(1),
-  /** Gates /admin and /api/admin. */
-  ADMIN_KEY: z.string().min(12),
+  /** Names the environment whose staff may sign in to the console; not a secret. */
+  PLUGGIE_ENVIRONMENT_ID: z.uuid(),
 });
 export type AgentEnv = z.infer<typeof agentEnvSchema>;
 
 const startSchema = z.object({ email: z.email() });
 const messageSchema = z.object({ text: z.string().trim().min(1).max(2000) });
-const replySchema = z.object({
-  agent: z.string().trim().min(1).max(80),
-  text: z.string().trim().min(1).max(2000),
+const replySchema = messageSchema;
+const signInSchema = z.object({ email: z.email(), password: z.string().min(1).max(1024) });
+const acceptSchema = z.object({
+  token: z.string().min(1).max(4096),
+  password: z.string().min(1).max(1024),
 });
+const inviteSchema = z.object({ email: z.email(), name: z.string().trim().min(1).max(200) });
+const memberStatusSchema = z.object({ status: z.enum(["active", "disabled"]) });
+const ticketStatusSchema = z.object({ status: z.enum(TICKET_STATUS) });
 const articleSchema = z.object({
   title: z.string().trim().min(1).max(200),
   body: z.string().trim().min(1).max(200_000),
@@ -35,7 +42,13 @@ const json = (body: unknown, status = 200): Response =>
   });
 const html = (body: string): Response =>
   new Response(body, {
-    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "content-security-policy":
+        "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+    },
   });
 
 export const slugify = (title: string): string =>
@@ -45,17 +58,10 @@ export const slugify = (title: string): string =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
 
-function sameKey(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
-}
-
 export interface AppDeps {
   backend: Backend;
   admin: AdminOps;
-  adminKey: string;
+  staff: StaffAuth;
   now?: () => Date;
 }
 
@@ -66,9 +72,11 @@ export function depsFromEnv(rawEnv: Record<string, unknown>, fetchFn?: FetchFn):
     throw new Error(`the agent is not configured:\n${lines.join("\n")}`);
   }
   const env = parsed.data;
-  const gw = new Gateway(env.PLUGGIE_API_URL.replace(/\/+$/, ""), env.PLUGGIE_TOKEN, fetchFn);
+  const baseUrl = env.PLUGGIE_API_URL.replace(/\/+$/, "");
+  const gw = new Gateway(baseUrl, env.PLUGGIE_TOKEN, fetchFn);
   const backend = new PluggieBackend(gw);
-  return { backend, admin: new AdminOps(gw, backend), adminKey: env.ADMIN_KEY };
+  const staff = new PluggieStaff(gw, baseUrl, env.PLUGGIE_ENVIRONMENT_ID, fetchFn);
+  return { backend, admin: new AdminOps(gw, backend), staff };
 }
 
 async function body<S extends z.ZodType>(request: Request, schema: S): Promise<z.infer<S>> {
@@ -96,6 +104,54 @@ class HttpError extends Error {
   }
 }
 
+const ACCESS = "beacon_access";
+const REFRESH = "beacon_refresh";
+const cookie = (name: string, value: string, path: string, maxAge: number): string =>
+  `${name}=${value}; Path=${path}; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Strict`;
+
+function readCookie(request: Request, name: string): string {
+  const pairs = (request.headers.get("cookie") ?? "").split("; ");
+  return pairs.find((p) => p.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
+}
+
+function withCookies(response: Response, session: Session | null, now: Date): Response {
+  const refreshSeconds = session
+    ? Math.max(0, Math.floor((session.refreshExpiresAt.getTime() - now.getTime()) / 1000))
+    : 0;
+  response.headers.append(
+    "set-cookie",
+    cookie(ACCESS, session?.accessToken ?? "", "/api", session?.accessSeconds ?? 0),
+  );
+  response.headers.append(
+    "set-cookie",
+    cookie(REFRESH, session?.refreshToken ?? "", "/api/staff", refreshSeconds),
+  );
+  return response;
+}
+
+async function staffRoute(request: Request, step: string, deps: AppDeps, now: Date) {
+  const { staff } = deps;
+  const signedIn = (s: Session) => withCookies(json({ person: s.person }), s, now);
+  if (step === "sign-in") {
+    const { email, password } = await body(request, signInSchema);
+    return signedIn(await staff.signIn(email, password));
+  }
+  if (step === "accept") {
+    const { token, password } = await body(request, acceptSchema);
+    return signedIn(await staff.accept(token, password));
+  }
+  const refreshToken = readCookie(request, REFRESH);
+  if (step === "refresh") {
+    if (!refreshToken) throw new HttpError(401, "Sign in to continue.");
+    return signedIn(await staff.refresh(refreshToken));
+  }
+  if (step === "sign-out") {
+    if (refreshToken) await staff.signOut(refreshToken);
+    return withCookies(json({ ok: true }), null, now);
+  }
+  throw new HttpError(404, "no such route");
+}
+
 async function route(request: Request, deps: AppDeps): Promise<Response> {
   const url = new URL(request.url);
   const parts = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
@@ -103,7 +159,7 @@ async function route(request: Request, deps: AppDeps): Promise<Response> {
   const now = deps.now?.() ?? new Date();
 
   if (method === "GET" && parts.length === 0) return html(chatPage());
-  if (method === "GET" && parts[0] === "admin" && parts.length === 1) return html(adminPage());
+  if (method === "GET" && parts[0] === "admin" && parts.length === 1) return html(consolePage());
   if (method === "GET" && parts[0] === "healthz") return json({ ok: true });
 
   // The nightly job calls this; rebuilding an index from the stored articles is idempotent, so it needs no secret.
@@ -125,27 +181,54 @@ async function route(request: Request, deps: AppDeps): Promise<Response> {
       if (method === "POST") {
         const { text } = await body(request, messageSchema);
         const reply = await handleTurn(deps.backend, conversation, text, now);
-        return json({ reply: reply.message, tool: reply.tool, sources: reply.sources });
+        return json({
+          sent: reply.sent,
+          reply: reply.message,
+          tool: reply.tool,
+          sources: reply.sources,
+        });
       }
     }
   }
 
+  if (method === "POST" && parts[0] === "api" && parts[1] === "staff" && parts.length === 3)
+    return staffRoute(request, parts[2]!, deps, now);
+
   if (parts[0] === "api" && parts[1] === "admin") {
-    const key = request.headers.get("x-admin-key") ?? "";
-    if (!sameKey(key, deps.adminKey)) throw new HttpError(401, "missing or wrong admin key");
+    const me = await deps.staff.verify(readCookie(request, ACCESS));
+    if (!me) throw new HttpError(401, "Sign in to continue.");
+    if (method === "GET" && parts[2] === "me") return json(me);
     if (method === "GET" && parts[2] === "stats") return json(await deps.admin.stats());
     if (method === "GET" && parts[2] === "conversations" && parts.length === 3)
       return json({ items: await deps.admin.conversations() });
     if (method === "GET" && parts[2] === "conversations" && parts[4] === "messages")
-      return json({ messages: await deps.backend.listMessages(parts[3] ?? "") });
+      return json({ messages: await deps.backend.listMessages(parts[3]!) });
     if (method === "POST" && parts[2] === "conversations" && parts[4] === "reply") {
-      const { agent, text } = await body(request, replySchema);
-      await deps.admin.agentReply(parts[3] ?? "", agent, text);
-      return json({ ok: true });
+      const { text } = await body(request, replySchema);
+      return json(await deps.admin.agentReply(parts[3]!, me.name, text));
     }
     if (method === "GET" && parts[2] === "tickets")
       return json({ items: await deps.admin.tickets() });
+    if (method === "POST" && parts[2] === "tickets" && parts[4] === "status") {
+      const { status } = await body(request, ticketStatusSchema);
+      await deps.admin.setTicketStatus(parts[3]!, status);
+      return json({ ok: true });
+    }
+    if (method === "GET" && parts[2] === "callbacks")
+      return json({ items: await deps.admin.callbacks() });
+    if (method === "GET" && parts[2] === "team") return json({ items: await deps.staff.members() });
+    if (method === "POST" && parts[2] === "team" && parts.length === 3) {
+      const input = await body(request, inviteSchema);
+      return json(await deps.staff.invite({ ...input, acceptUrl: `${url.origin}/admin` }), 201);
+    }
+    if (method === "POST" && parts[2] === "team" && parts[4] === "status") {
+      const { status } = await body(request, memberStatusSchema);
+      if (parts[3] === me.id) throw new HttpError(422, "You cannot suspend yourself.");
+      await deps.staff.setStatus(parts[3]!, status);
+      return json({ ok: true });
+    }
     if (method === "GET" && parts[2] === "inbox") return json(await deps.admin.inbox());
+    if (method === "GET" && parts[2] === "kb") return json({ items: await deps.admin.articles() });
     if (method === "POST" && parts[2] === "kb") {
       const a = await body(request, articleSchema);
       const saved = await deps.admin.addArticle({
@@ -168,6 +251,7 @@ export async function handle(request: Request, deps: AppDeps): Promise<Response>
     return await route(request, deps);
   } catch (err) {
     if (err instanceof HttpError) return json({ error: err.message }, err.status);
+    if (err instanceof StaffError) return json({ error: err.message }, err.status);
     if (err instanceof GatewayError)
       return json({ error: `Pluggie refused ${err.step}`, status: err.status }, 502);
     throw err;

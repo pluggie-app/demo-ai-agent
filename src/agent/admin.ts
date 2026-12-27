@@ -1,7 +1,9 @@
 import { z } from "zod";
-import type { Backend, Conversation, Ticket } from "./backend.js";
+import type { Backend, Conversation, StoredMessage, Ticket } from "./backend.js";
 import type { Gateway } from "./gateway.js";
 import { toTicket } from "./pluggie.js";
+
+export const TICKET_STATUS = ["open", "pending", "resolved"] as const;
 
 const articleData = z.object({
   slug: z.string(),
@@ -59,6 +61,23 @@ const ticketRow = z.object({
   conversation_id: z.string().default(""),
   at: z.string().default(""),
 });
+
+const bookingsSchema = z.object({
+  items: z.array(
+    z.object({
+      id: z.string(),
+      start: z.string(),
+      status: z.string(),
+      contact: z.object({ email: z.string().default("") }),
+    }),
+  ),
+});
+export interface Callback {
+  id: string;
+  start: string;
+  status: string;
+  customerEmail: string;
+}
 
 export interface Stats {
   conversations: Record<string, number>;
@@ -138,6 +157,30 @@ export class AdminOps {
     return res.entries.map(toTicket);
   }
 
+  async setTicketStatus(id: string, status: (typeof TICKET_STATUS)[number]): Promise<void> {
+    await this.gw.tool(
+      "tickets.update",
+      "update_entry",
+      { collection: "tickets", id, data: { status } },
+      z.unknown(),
+    );
+  }
+
+  /** Booked callbacks, soonest first. */
+  async callbacks(): Promise<Callback[]> {
+    const res = await this.gw.svc(
+      "scheduling.list",
+      "GET",
+      "/scheduling/bookings?resource=callbacks&limit=100",
+      undefined,
+      bookingsSchema,
+    );
+    return res.items
+      .filter((b) => b.status !== "cancelled")
+      .map((b) => ({ id: b.id, start: b.start, status: b.status, customerEmail: b.contact.email }))
+      .sort((a, b) => a.start.localeCompare(b.start));
+  }
+
   async inbox(): Promise<z.infer<typeof inboxSchema>> {
     return this.gw.svc(
       "notify.inbox",
@@ -149,10 +192,10 @@ export class AdminOps {
   }
 
   /** A person answers: the conversation is theirs from now on. */
-  async agentReply(conversationId: string, agent: string, text: string): Promise<void> {
+  async agentReply(conversationId: string, agent: string, text: string): Promise<StoredMessage> {
     const c = await this.backend.getConversation(conversationId);
     if (!c) throw new Error(`conversation ${conversationId} not found`);
-    await this.backend.addMessage({
+    const message = await this.backend.addMessage({
       conversationId,
       role: "agent",
       body: text,
@@ -164,6 +207,21 @@ export class AdminOps {
       assignedTo: agent,
       lastMessage: text.slice(0, 200),
     });
+    return message;
+  }
+
+  async articles(): Promise<Array<Pick<Article, "slug" | "title" | "category">>> {
+    const res = await this.gw.tool(
+      "articles.list",
+      "query_entries",
+      { collection: "articles", limit: 100, orderBy: { field: "title", dir: "asc" } },
+      rows(articleData),
+    );
+    return res.entries.map(({ data }) => ({
+      slug: data.slug,
+      title: data.title,
+      category: data.category,
+    }));
   }
 
   /** Stores the article, then puts it in the search index so the next question can find it. */

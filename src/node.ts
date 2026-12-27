@@ -1,12 +1,11 @@
 import { createServer } from "node:http";
 import { depsFromEnv, handle } from "./agent/app.js";
 
-const env = {
+const deps = depsFromEnv({
   PLUGGIE_API_URL: process.env.PLUGGIE_URL,
   PLUGGIE_TOKEN: process.env.AGENT_ENV_TOKEN,
-  ADMIN_KEY: process.env.ADMIN_KEY,
-};
-const deps = depsFromEnv(env);
+  PLUGGIE_ENVIRONMENT_ID: process.env.PLUGGIE_ENVIRONMENT_ID,
+});
 const port = Number(process.env.PORT ?? 8787);
 
 createServer(async (req, res) => {
@@ -21,6 +20,7 @@ createServer(async (req, res) => {
     body: hasBody ? Buffer.concat(chunks) : undefined,
   });
   const response = await handle(request, deps);
-  res.writeHead(response.status, Object.fromEntries(response.headers));
+  res.setHeaders(response.headers);
+  res.writeHead(response.status);
   res.end(Buffer.from(await response.arrayBuffer()));
 }).listen(port, () => process.stdout.write(`Beacon Support on http://localhost:${port}\n`));

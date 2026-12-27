@@ -8,6 +8,49 @@ import type {
   StoredMessage,
   Ticket,
 } from "../src/agent/backend.js";
+import {
+  StaffError,
+  type Invitation,
+  type Member,
+  type Person,
+  type Session,
+  type StaffAuth,
+} from "../src/agent/staff.js";
+
+const SAM: Person = { id: "sam", email: "sam@example.com", name: "Sam" };
+
+/** One signed-in person, Sam; the access token is "access" and the refresh token "refresh". */
+export class MemoryStaff implements StaffAuth {
+  private readonly session: Session = {
+    person: SAM,
+    accessToken: "access",
+    accessSeconds: 900,
+    refreshToken: "refresh",
+    refreshExpiresAt: new Date("2026-12-30T12:00:00Z"),
+  };
+  async signIn(email: string, password: string): Promise<Session> {
+    if (email !== SAM.email || password !== "correct horse battery")
+      throw new StaffError(401, "Wrong email or password.");
+    return this.session;
+  }
+  async accept(): Promise<Session> {
+    return this.session;
+  }
+  async refresh(): Promise<Session> {
+    return this.session;
+  }
+  async signOut(): Promise<void> {}
+  async verify(accessToken: string): Promise<Person | null> {
+    return accessToken === "access" ? SAM : null;
+  }
+  async members(): Promise<Member[]> {
+    return [{ ...SAM, status: "active", joined: true, lastSignInAt: "" }];
+  }
+  async invite(input: { acceptUrl: string }): Promise<Invitation> {
+    return { emailed: false, link: `${input.acceptUrl}?invite=t` };
+  }
+  async setStatus(): Promise<void> {}
+}
 
 /** An in-memory Backend: the same contract as Pluggie, so the agent logic runs without a server. */
 export class MemoryBackend implements Backend {

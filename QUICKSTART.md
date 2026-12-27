@@ -1,6 +1,6 @@
 # Beacon Support: 5-minute quickstart
 
-You need Node 22+, Python 3.10+, the [`pluggie` CLI](https://pluggi.cipherox.com/docs) on your PATH (or `PLUGGIE_CLI` set to how you run it), a Pluggie project (app + `dev` environment) and a personal management token.
+You need Node 22+, Python 3.10+, the [`pluggie` CLI](https://pluggie.app/docs) on your PATH (or `PLUGGIE_CLI` set to how you run it), a Pluggie project (app + `dev` environment) and a personal management token.
 
 ```bash
 git clone https://github.com/pluggie-app/demo-ai-agent && cd demo-ai-agent

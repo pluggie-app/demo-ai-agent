@@ -35,7 +35,7 @@ The backend is two files. `pluggie.yaml` goes through `pluggie config apply`, an
 
 - Chat: https://beacon-support.partners-0a6.workers.dev
 - Dashboard: https://beacon-support.partners-0a6.workers.dev/admin (the admin key stays with the demo operator)
-- Backend: the "Dino Support Desk" project on pluggi.cipherox.com
+- Backend: the "Dino Support Desk" project on pluggie.app
 
 ## Checks
 

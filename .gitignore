@@ -6,3 +6,4 @@ worker.env
 __pycache__/
 .dev.vars
 .secrets
+.local/
