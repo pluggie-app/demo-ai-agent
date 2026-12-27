@@ -150,11 +150,13 @@ export class AdminOps implements Desk {
   }
 
   async clearInbox(): Promise<void> {
+    const { items } = await this.inbox();
+    if (items.length === 0) return;
     await this.gw.svc(
       "notify.inbox.read",
       "POST",
       "/notify/inbox/support-agents/read",
-      {},
+      { ids: items.map((i) => i.id) },
       z.unknown(),
     );
   }

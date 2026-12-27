@@ -13,6 +13,23 @@ it("shows only the alerts nobody has read", async () => {
   expect(items.map((i) => i.id)).toEqual(["new"]);
 });
 
+it("marks only the unread alerts as read", async () => {
+  const sent: unknown[] = [];
+  const gw = new Gateway("https://pluggie.test", "token", async (input, init) => {
+    const req = new Request(input, init);
+    if (req.method === "POST") sent.push(await req.json());
+    return Response.json({
+      items: [
+        { id: "new", title: "", body: "", readAt: null, createdAt: "" },
+        { id: "old", title: "", body: "", readAt: "2026-12-28T00:00:00Z", createdAt: "" },
+      ],
+      unread: 1,
+    });
+  });
+  await new AdminOps(gw, new MemoryBackend()).clearInbox();
+  expect(sent).toEqual([{ ids: ["new"] }]);
+});
+
 it("lets staff clear the alerts, and nobody else", async () => {
   const backend = new MemoryBackend();
   await backend.notifyAgents("ticket-opened", { ticketId: "1", subject: "Damaged" });
