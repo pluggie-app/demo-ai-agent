@@ -7,7 +7,7 @@ export interface Passage {
 }
 
 const STOP = new Set(
-  "a an and are as at be by can do does for from how i if in is it me my of on or our the to was what when where which who why will with you your have has had many much any some long take takes get tell please want need".split(
+  "a an and are as at be by can do does for from how i if in is it me my of on or our the to was what when where which who why will with you your have has had many much any some long take takes".split(
     " ",
   ),
 );
@@ -17,18 +17,6 @@ export const terms = (text: string): string[] =>
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((w) => w.length > 2 && !STOP.has(w));
-
-/** "invoice" and "invoices" count as the same word. */
-const shares = (word: string, words: readonly string[]): boolean =>
-  words.some((w) => w.startsWith(word) || word.startsWith(w));
-
-/** True when a passage shares at least half of the question's words, so it is worth quoting. */
-export function isRelevant(question: string, passage: Passage): boolean {
-  const asked = terms(question);
-  const found = terms(`${passage.title} ${passage.body}`);
-  const hits = asked.filter((w) => shares(w, found));
-  return asked.length > 0 && hits.length * 2 >= asked.length;
-}
 
 const sentences = (body: string): string[] =>
   body
@@ -43,13 +31,13 @@ export function extractAnswer(
   passages: readonly Passage[],
   maxSentences = 3,
 ): string {
-  const want = terms(question);
+  const want = new Set(terms(question));
   const scored = passages.slice(0, 2).flatMap((p) =>
     sentences(p.body).map((text, index) => ({
       text,
       index,
       slug: p.slug,
-      hits: terms(text).filter((w) => shares(w, want)).length,
+      hits: terms(text).filter((w) => want.has(w)).length,
     })),
   );
   const best = scored

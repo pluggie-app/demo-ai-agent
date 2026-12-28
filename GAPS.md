@@ -1,6 +1,6 @@
 # Gaps found while building Beacon Support
 
-What Pluggie could not do, and how the demo works around it.
+What Pluggie could not do, and how the demo works around it. Each row is also in `.docs/BACKLOG.md`.
 
 | # | Gap | Workaround here |
 |---|---|---|
@@ -12,7 +12,7 @@ What Pluggie could not do, and how the demo works around it.
 | G6 | An `mcp`-scoped environment token is refused by the delivery content API (`E_SCOPE`) | The agent reads and writes collections through the content MCP tools |
 | G7 | Jobs' `operation` action runs `notify.send` only | The nightly re-index is a `webhook` job; the hook is idempotent and open |
 | G8 | Analytics is "coming soon" (409) | The dashboard aggregates its own `conversations` and `messages` collections with `aggregate_entries` |
-| G9 | Search over a content source: freshness is unproven | A `custom` index, re-filled by the re-index job |
+| G9 | Search over a content source: freshness is unproven (EXT-3) | A `custom` index, re-filled by the re-index job |
 | G10 | Media: presigned uploads answer 403 and nothing extracts text from an upload | The KB takes Markdown text; the admin adds articles as text |
 | G11 | `query_entries` returns no `createdAt` | Collections carry their own `at` field |
 | G12 | A custom Search index cannot drop one document, and keyword mode needs every word with no stemming | Re-indexing rebuilds from the collection; the index is dropped and refilled when an article is deleted; the agent asks with content words and drops the last one until something matches |
@@ -22,7 +22,3 @@ What Pluggie could not do, and how the demo works around it.
 | G16 | `pluggie` commands start slowly from source and `--json` prints the plan and the apply answer back to back | `apply.ts` does not parse the apply answer |
 | G17 | The edge answers 403 (Cloudflare 1010) to the default Python `urllib` user agent, so a bare Python client is blocked | `seed/pluggie_client.py` sends its own `user-agent`; a Python SDK must do the same |
 | G18 | `POST /scheduling/resources` is not idempotent: a second apply created another `callbacks` resource instead of answering 409 | Delete the duplicate by hand; apply skips only resources that answer 409 |
-| G19 | Auth has no operation to change a password, and a forgotten one can only be reset by mail, which is off here | The account page says so; there is no password store of our own |
-| G20 | Staff members have no roles, and a member can be suspended but not deleted | Everyone invited may do everything in the workspace; the team page suspends |
-| G21 | Content compares `text` fields with `eq`, `contains` and `startsWith` only, so a time kept as text (G11) has no "since" filter | The daily chat limit counts by the UTC day with `startsWith` |
-| G22 | Notify can mark an inbox message read but not delete it | The workspace shows unread alerts only |

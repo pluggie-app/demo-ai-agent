@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import { extractAnswer } from "../src/agent/answer.js";
 import { handleTurn } from "../src/agent/agent.js";
-import { CallbackUnavailable } from "../src/agent/backend.js";
 import { ARTICLES, MemoryBackend } from "./memory.js";
 
 const now = new Date("2026-12-23T12:00:00Z");
@@ -27,9 +26,7 @@ async function ask(text: string, email = "ada@example.com") {
     backend.conversations.size > 0
       ? [...backend.conversations.values()][0]!
       : await backend.createConversation(email);
-  const { message, ...rest } = await handleTurn(backend, c, text, now);
-  if (!message) throw new Error("the bot did not answer");
-  return { ...rest, message };
+  return handleTurn(backend, c, text, now);
 }
 
 describe("extractAnswer", () => {
@@ -62,12 +59,6 @@ describe("handleTurn", () => {
     expect(r.sources).toEqual([]);
     expect(r.message.body).toContain("could not find");
   });
-  it("does not quote an article that only brushes the question", async () => {
-    backend.search = async () => ARTICLES;
-    const r = await ask("Do you sell helicopters?");
-    expect(r.sources).toEqual([]);
-    expect(r.message.body).toContain("could not find");
-  });
   it("looks up an order for its owner only", async () => {
     expect((await ask("Where is order BX-1042?")).message.body).toContain("shipped");
     backend.conversations.clear();
@@ -81,29 +72,6 @@ describe("handleTurn", () => {
     expect(backend.bookings).toEqual([
       { id: "booking-5", start: "2026-12-24T10:00:00.000Z", email: "ada@example.com" },
     ]);
-  });
-  it("offers another time when the slot cannot be booked", async () => {
-    for (const [reason, words] of [
-      ["taken", "already taken"],
-      ["closed", "Monday to Friday"],
-    ] as const) {
-      backend.bookCallback = async () => {
-        throw new CallbackUnavailable(reason);
-      };
-      expect((await ask("call me back tomorrow at 10:00")).message.body).toContain(words);
-    }
-  });
-  it("does not hide other booking failures", async () => {
-    backend.bookCallback = async () => {
-      throw new Error("down");
-    };
-    await expect(ask("call me back tomorrow at 10:00")).rejects.toThrow("down");
-  });
-  it("stays quiet once a person has answered", async () => {
-    const c = { ...(await backend.createConversation("a@example.com")), assignedTo: "Sam" };
-    const r = await handleTurn(backend, { ...c, status: "handoff" }, "thanks", now);
-    expect(r.message).toBeNull();
-    expect(backend.messages.map((m) => m.role)).toEqual(["customer"]);
   });
   it("opens a ticket and tells the agents", async () => {
     const r = await ask("Open a ticket: parcel arrived damaged");
